@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -16,6 +17,16 @@ import (
 	"github.com/open-edge-platform/image-composer-tool/internal/utils/network"
 	"github.com/schollz/progressbar/v3"
 )
+
+// isLocalhostURL returns true if the URL points to a localhost address.
+func isLocalhostURL(rawURL string) bool {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	return host == "localhost" || host == "127.0.0.1" || host == "::1"
+}
 
 const (
 	maxDownloadAttempts = 3
@@ -182,7 +193,12 @@ func FetchPackages(urls []string, destDir string, workers int) error {
 				err := downloadWithRetry(client, downloadURL, destPath, i)
 
 				if err != nil {
-					log.Errorf("downloading %s failed: %v", url, err)
+					errMsg := fmt.Sprintf("downloading %s failed: %v", url, err)
+					if isLocalhostURL(url) && (strings.Contains(err.Error(), "connection refused") ||
+						strings.Contains(err.Error(), "connection reset")) {
+						errMsg += " (local repository server may have stopped)"
+					}
+					log.Errorf("%s", errMsg)
 					downloadError.Store(true)
 				}
 				// increment progress bar

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -1130,6 +1131,11 @@ func DownloadPackagesComplete(pkgList []string, destDir, dotFile string, pkgSour
 		return downloadPkgList, nil, fmt.Errorf("creating cache directory %s: %w", absDestDir, err)
 	}
 
+	// Pre-download health check: verify local repository servers are reachable
+	if err := checkLocalServerHealth(urls); err != nil {
+		return downloadPkgList, nil, fmt.Errorf("local repository server is down before downloads started: %w", err)
+	}
+
 	// Download packages using configured workers and cache directory
 	log.Infof("downloading %d packages to %s using %d workers", len(urls), absDestDir, config.Workers())
 	if err := pkgfetcher.FetchPackages(urls, absDestDir, config.Workers()); err != nil {
@@ -1143,4 +1149,30 @@ func DownloadPackagesComplete(pkgList []string, destDir, dotFile string, pkgSour
 	}
 
 	return downloadPkgList, needed, nil
+}
+
+// checkLocalServerHealth extracts localhost base URLs from the download list
+// and probes each one before downloads start. This catches a dead local server
+// early with a clear error instead of failing per-package with "connection refused".
+func checkLocalServerHealth(urls []string) error {
+	seen := make(map[string]bool)
+	for _, u := range urls {
+		parsed, err := url.Parse(u)
+		if err != nil {
+			continue
+		}
+		host := strings.ToLower(parsed.Hostname())
+		if host != "localhost" && host != "127.0.0.1" && host != "::1" {
+			continue
+		}
+		base := fmt.Sprintf("%s://%s", parsed.Scheme, parsed.Host)
+		if seen[base] {
+			continue
+		}
+		seen[base] = true
+		if err := network.CheckLocalServerHealth(base); err != nil {
+			return err
+		}
+	}
+	return nil
 }

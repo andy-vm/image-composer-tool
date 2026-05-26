@@ -56,7 +56,9 @@ func ServeRepositoryHTTP(repoPath string) (serverURL string, cleanup func(), err
 	serverErrChan := make(chan error, 1)
 	go func() {
 		log.Infof("starting HTTP server for repository at http://localhost:%d", port)
-		if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
+		err := server.Serve(listener)
+		log.Infof("HTTP server on port %d stopped: %v", port, err)
+		if err != nil && err != http.ErrServerClosed {
 			serverErrChan <- err
 		}
 		close(serverErrChan)
@@ -67,12 +69,19 @@ func ServeRepositoryHTTP(repoPath string) (serverURL string, cleanup func(), err
 		return "", nil, err
 	}
 
+	// Monitor the server goroutine so crashes are logged instead of silently lost.
+	go func() {
+		if serveErr, ok := <-serverErrChan; ok && serveErr != nil {
+			log.Errorf("local repository HTTP server on port %d crashed unexpectedly: %v", port, serveErr)
+		}
+	}()
+
 	serverURL = fmt.Sprintf("http://localhost:%d", port)
 	log.Infof("repository available at: %s", serverURL)
 
 	// Cleanup function
 	cleanup = func() {
-		log.Infof("shutting down HTTP server for repository")
+		log.Infof("shutting down HTTP server on port %d", port)
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 
@@ -122,4 +131,16 @@ func waitForHTTPServerReady(serverErrChan <-chan error, port int) error {
 			return fmt.Errorf("timed out waiting for HTTP server readiness")
 		}
 	}
+}
+
+// CheckLocalServerHealth probes a local HTTP server URL and returns an error if it is not responding.
+func CheckLocalServerHealth(serverURL string) error {
+	client := &http.Client{Timeout: 2 * time.Second}
+	resp, err := client.Get(serverURL)
+	if err != nil {
+		return fmt.Errorf("local repository server %s is not responding: %w", serverURL, err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	return nil
 }
